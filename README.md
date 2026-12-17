@@ -1,90 +1,103 @@
 # Mirrornet helpers
 
-TypeScript helpers for running Vitest/Jest-style tests against a local [Mirrornet](https://github.com/mirrornet667/mirrornet-cli) fork of live Stellar state. The helper starts the Rust CLI on an ephemeral loopback port, waits for readiness, and cleans up the child process.
+Run JavaScript tests against live Stellar state: these helpers start a local
+[Mirrornet](https://github.com/mirrornet667/mirrornet-cli) fork and point
+`@stellar/stellar-sdk` at it.
 
 [![CI](https://github.com/mirrornet667/mirrornet-helpers/actions/workflows/ci.yml/badge.svg)](https://github.com/mirrornet667/mirrornet-helpers/actions/workflows/ci.yml)
 
 ## Why it matters for Stellar
 
-JS tests that only mock Blend, Soroswap or SAC state miss real encoding and storage shape bugs. Mirrornet forks ledger entries lazily from RPC into a local host; these helpers wire that fork into Node test runners without embedding secrets or submitting transactions.
+Tests that mock token and protocol state can miss real encoding and storage differences. On a fork,
+the ordinary SDK flow (prepare, sign, send, poll) runs against the deployed contracts, and nothing is
+submitted to the network.
 
 ## Install
 
 ```sh
-# Install the CLI from the mirrornet-cli checkout first (provides `mirrornet` on PATH)
-cargo install --locked --path /path/to/mirrornet-cli/crates/mirrornet-cli
-
-npm install @mirrornet/helpers   # or npm pack from this checkout until published
+cargo install --locked --git https://github.com/mirrornet667/mirrornet-cli mirrornet-cli
+npm install --save-dev github:mirrornet667/mirrornet-helpers @stellar/stellar-sdk vitest
 ```
 
-Requires Node.js 22.12 or later, `@stellar/stellar-sdk` 17 (peer), and a `mirrornet` binary (`PATH`, `MIRRORNET_BIN`, or `binary` option).
+Requires Node.js 22.12 or later, `@stellar/stellar-sdk` 17 and the `mirrornet` binary on `PATH` (or
+set `MIRRORNET_BIN`). The package is not published to the npm registry.
 
-## 5-minute quick start
+## Quick start
 
 ```ts
-import { forkClient, startForkServer } from "@mirrornet/helpers";
+import { forkClient, fundAccount, startForkServer } from "@mirrornet/helpers";
+import { Keypair } from "@stellar/stellar-sdk";
 
-const server = await startForkServer({
-  network: "mainnet",
-  rpcUrl: process.env.MIRRORNET_RPC_URL!,
-});
+const server = await startForkServer({ rpcUrl: process.env.MIRRORNET_RPC_URL! });
 try {
-  console.log(await forkClient(server.url).getHealth());
+  const user = Keypair.random().publicKey();
+  await fundAccount(server.url, user);
+  console.log((await forkClient(server.url).getAccount(user)).sequenceNumber());
 } finally {
   await server.stop();
 }
 ```
 
-### Vitest suite fixture
+With Vitest:
 
 ```ts
-import { describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { useMirrornet } from "@mirrornet/helpers/vitest";
 
-const fork = useMirrornet({
-  network: "mainnet",
-  rpcUrl: process.env.MIRRORNET_RPC_URL!,
-});
+const fork = useMirrornet({ rpcUrl: process.env.MIRRORNET_RPC_URL!, readyTimeoutMs: 60_000 });
 
-describe("fork", () => {
-  it("is healthy", async () => {
-    expect((await fork.client.getHealth()).status).toBe("healthy");
-  });
+it("is healthy", async () => {
+  expect((await fork.client.getHealth()).status).toBe("healthy");
 });
+```
+
+## Example
+
+[`examples/native-transfer.example.ts`](examples/native-transfer.example.ts) funds two accounts on a
+mainnet fork, transfers XLM with the SDK, checks the balance and resets the fork.
+
+```sh
+MIRRORNET_RPC_URL=https://soroban-rpc.mainnet.stellar.gateway.fm npm run example
 ```
 
 ## API
 
-| Export | Role |
+| Export | Purpose |
 |---|---|
-| `startForkServer(opts)` | Spawn `mirrornet serve`, wait for `listening`, return `{ url, stop }` |
-| `forkClient(url)` | `@stellar/stellar-sdk` `rpc.Server` pointed at the fork |
-| `invoke(opts)` | Run `mirrornet invoke` and parse JSON (result, events, cost) |
-| `impersonateArgs` / `isImpersonatable` | Validate / build `--as` flags for `G...` / `C...` |
-| `useMirrornet` (`@mirrornet/helpers/vitest`) | `beforeAll` / `afterAll` lifecycle |
+| `startForkServer(options)` | Start `mirrornet serve`; resolves to `{ url, port, stop }` |
+| `useMirrornet(options)` from `@mirrornet/helpers/vitest` | Start before a suite and stop after it |
+| `forkClient(url)` | `rpc.Server` for the fork |
+| `fundAccount(url, address, stroops?)` | Create or fund an account on the fork |
+| `resetFork(url)` | Drop local writes |
+| `invoke(options)` | Run `mirrornet invoke` and return the parsed report |
+| `impersonateArgs`, `isImpersonatable` | Build and check `--as` flags |
 
 ### Configuration
 
 | Option / env | Meaning | Default |
 |---|---|---|
-| `network` | `mainnet` \| `testnet` \| `futurenet` | `mainnet` |
-| `rpcUrl` | Stellar RPC for lazy reads | required |
-| `pinLedger` | Pin ledger + cache namespace | latest |
-| `cacheDir` | Disk cache root | CLI default |
-| `binary` / `MIRRORNET_BIN` | Path to `mirrornet` | `mirrornet` on PATH |
-| `binaryArgs` | Args before the subcommand (test fixtures) | `[]` |
-| `port` | Preferred loopback port (`0` = ephemeral) | ephemeral |
+| `rpcUrl` | Stellar RPC for reads, passed to the binary as `MIRRORNET_RPC_URL` | required unless `offline` |
+| `network` | `mainnet`, `testnet` or `futurenet` | `mainnet` |
+| `pinLedger` | Pinned ledger and cache directory | latest |
+| `offline` | Use only the cache; needs `pinLedger` | `false` |
+| `cacheDir` | Disk cache root | `.mirrornet/cache` |
+| `binary` / `MIRRORNET_BIN` | Path to `mirrornet` | `mirrornet` on `PATH` |
+| `binaryArgs` | Arguments placed before the subcommand | `[]` |
+| `port` | Loopback port of the server | `0` (free port) |
+| `readyTimeoutMs` | Start timeout in milliseconds | `30000` |
+| `stopTimeoutMs` | Wait after SIGTERM before `stop()` sends SIGKILL | `5000` |
 
-Fork authorization is mocked. The local endpoint binds to `127.0.0.1` only.
+`port`, `readyTimeoutMs` and `stopTimeoutMs` apply to the server only. A server that is still
+running when the Node process exits is killed.
 
 ## Compatibility
 
 | Component | Version |
 |---|---|
-| Node.js | ≥ 22.12 |
-| `@stellar/stellar-sdk` | ^17 |
-| `mirrornet` CLI | 0.1.x (protocol 30 host) |
-| Vitest (optional peer) | ≥ 4 |
+| Node.js | 22.12 or later |
+| `@stellar/stellar-sdk` | 17 (tested with 17.5.0) |
+| `mirrornet` CLI | 0.1 (protocol 30) |
+| Vitest (optional) | 4 or later (tested with 5.1.2) |
 
 ## Testing
 
@@ -96,12 +109,30 @@ npm test
 npm run build
 ```
 
-Helper unit tests use an offline process fixture (`test/fixtures/fake-mirrornet.mjs`) and do not need a real binary or RPC. Live examples are backlog — see [docs/ISSUES.md](docs/ISSUES.md).
+Unit tests use a fake binary (`test/fixtures/fake-mirrornet.mjs`) and need no network. `npm run
+example` uses the real binary and reads mainnet.
+
+## Current limitations
+
+- The fork supports contract calls only; classic operations such as `changeTrust` are not applied, so
+  classic asset balances other than XLM cannot be set up for new accounts from JavaScript.
+- Signatures are not checked, fees are not charged and the ledger does not advance.
+- CI does not run the example against a real binary.
+
+See the [RPC method reference](https://github.com/mirrornet667/mirrornet-cli/blob/main/docs/reference/rpc-methods.md)
+and [docs/wave-issues.md](docs/wave-issues.md).
 
 ## Security
 
-See [SECURITY.md](SECURITY.md). Never put private keys or private RPC credentials in fixtures. Mainnet use is read-only through your RPC provider.
+Authorization is mocked and the server listens on `127.0.0.1` only. Never put private keys or private
+RPC URLs in tests. See [SECURITY.md](SECURITY.md).
 
 ## Contributing and license
 
-[CONTRIBUTING.md](CONTRIBUTING.md), starter backlog in [docs/ISSUES.md](docs/ISSUES.md). Licensed under [Apache-2.0](LICENSE).
+See [CONTRIBUTING.md](CONTRIBUTING.md). Licensed under [Apache-2.0](LICENSE).
+
+## Maintainer
+
+[@mirrornet667](https://github.com/mirrornet667)
+
+[![Contributors](https://contrib.rocks/image?repo=mirrornet667/mirrornet-helpers)](https://github.com/mirrornet667/mirrornet-helpers/graphs/contributors)
