@@ -1,6 +1,11 @@
 import { afterAll, beforeAll } from "vitest";
 import { forkClient } from "./client.js";
-import { startForkServer, type ForkServer, type ServeOptions } from "./server.js";
+import {
+  DEFAULT_READY_TIMEOUT_MS,
+  startForkServer,
+  type ForkServer,
+  type ServeOptions,
+} from "./server.js";
 import type { rpc } from "@stellar/stellar-sdk";
 
 export interface MirrornetFixture {
@@ -18,7 +23,7 @@ export function useMirrornet(opts: ServeOptions): MirrornetFixture {
   beforeAll(async () => {
     server = await startForkServer(opts);
     client = forkClient(server.url);
-  }, (opts.readyTimeoutMs ?? 15_000) + 5_000);
+  }, (opts.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS) + 5_000);
   afterAll(async () => {
     await server?.stop();
   });

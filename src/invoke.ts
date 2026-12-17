@@ -1,4 +1,4 @@
-import { forkArgs, prefixArgs, resolveBinary, run } from "./binary.js";
+import { forkArgs, forkEnv, prefixArgs, resolveBinary, run } from "./binary.js";
 import { impersonateArgs } from "./impersonate.js";
 import type { InvokeOptions, InvokeResult } from "./types.js";
 
@@ -6,8 +6,8 @@ import type { InvokeOptions, InvokeResult } from "./types.js";
 export async function invoke(opts: InvokeOptions): Promise<InvokeResult> {
   const args = [...prefixArgs(opts), "invoke", ...forkArgs(opts), "--contract", opts.contract, "--fn", opts.fn, "--json"];
   for (const a of opts.args ?? []) args.push("--arg", JSON.stringify(a));
-  if (opts.as) args.push(...impersonateArgs(opts.as));
-  const { stdout, stderr, code } = await run(resolveBinary(opts), args);
+  for (const address of [opts.as ?? []].flat()) args.push(...impersonateArgs(address));
+  const { stdout, stderr, code } = await run(resolveBinary(opts), args, forkEnv(opts));
   if (code !== 0) {
     throw new Error(`mirrornet invoke failed (exit ${code}): ${stderr.trim() || stdout.trim()}`);
   }
