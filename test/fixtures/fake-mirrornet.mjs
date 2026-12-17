@@ -8,6 +8,8 @@ const flag = (name) => {
   return i === -1 ? undefined : args[i + 1];
 };
 
+const all = (name) => args.flatMap((a, i) => (a === name ? [args[i + 1]] : []));
+
 if (cmd === "invoke") {
   if (flag("--fn") === "boom") {
     console.error("error: contract trapped");
@@ -19,7 +21,14 @@ if (cmd === "invoke") {
     JSON.stringify({
       contract: flag("--contract"),
       function: flag("--fn"),
-      result: { echo: argv, as: flag("--as") ?? null, pin: flag("--pin-ledger") ?? null },
+      result: {
+        echo: argv,
+        as: all("--as").length > 1 ? all("--as") : (flag("--as") ?? null),
+        pin: flag("--pin-ledger") ?? null,
+        rpc: process.env.MIRRORNET_RPC_URL ?? null,
+        rpcFlag: flag("--rpc-url") ?? null,
+        ...(args.includes("--offline") ? { offline: true } : {}),
+      },
       events: [],
       cost: { cpu_instructions: 1, memory_bytes: 1 },
       ledger: { sequence: 100, protocol_version: 30 },
@@ -35,11 +44,24 @@ if (cmd === "invoke") {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
-      const { id } = JSON.parse(body);
+      const { id, method, params } = JSON.parse(body);
+      let reply = { result: { status: "healthy" } };
+      if (method === "mirrornet_fundAccount") {
+        reply = params.address.startsWith("G")
+          ? { result: { address: params.address, balance: params.balance ?? "100000000000" } }
+          : { error: { code: -32602, message: "not a G... account address" } };
+      } else if (method === "fake_info") {
+        reply = { result: { rpc: process.env.MIRRORNET_RPC_URL ?? null, argv: args, pid: process.pid } };
+      } else if (method === "mirrornet_reset") {
+        reply = { result: { status: "reset" } };
+      }
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ jsonrpc: "2.0", id, result: { status: "healthy" } }));
+      res.end(JSON.stringify({ jsonrpc: "2.0", id, ...reply }));
     });
   });
-  server.listen(Number(flag("--port")), "127.0.0.1");
-  process.on("SIGTERM", () => process.exit(0));
+  server.listen(Number(flag("--port")), "127.0.0.1", () => {
+    console.log(`mirrornet: listening on http://127.0.0.1:${server.address().port}`);
+  });
+  // FAKE_MIRRORNET_IGNORE_TERM simulates a server that does not shut down on SIGTERM.
+  process.on("SIGTERM", () => process.env.FAKE_MIRRORNET_IGNORE_TERM || process.exit(0));
 }
